@@ -1,0 +1,63 @@
+# Example GitHub Actions integration for staleproof.
+#
+# Pattern: every producer workflow marks a heartbeat and uploads the log
+# as an artifact; one scheduled checker workflow downloads the newest
+# artifact and fails when any registered pipeline is stale. A failed
+# scheduled run sends GitHub's e-mail alert to repo watchers — no daemon,
+# no extra service.
+#
+# EDIT: pipeline names, threshold, and which workflows upload the log.
+
+name: stale-heartbeat-check
+
+on:
+  schedule:
+    - cron: "40 * * * *"   # hourly check
+  workflow_dispatch: {}     # manual run for debugging
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download newest heartbeat artifact
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const artifacts = await github.paginate(
+              github.rest.actions.listWorkflowRunArtifacts,
+              { owner: context.repo.owner,
+                repo: context.repo.repo,
+                run_id: context.payload.workflow_run.id });
+            // Fallback for scheduled runs: artifacts from the latest
+            // completed producer run are downloaded by name below.
+            core.info(JSON.stringify(artifacts.map(a => a.name)));
+
+      # Simplest cross-workflow channel: each producer commits the shared
+      # heartbeats.log back to a branch (or uploads an artifact); the
+      # checker reads it. The step below assumes producers push the log
+      # to branch `heartbeats` of the same repo.
+      - name: Fetch shared heartbeat log
+        run: |
+          git fetch origin heartbeats || true
+          git checkout origin/heartbeats -- heartbeats.log || true
+
+      - name: Assert freshness (fails -> e-mail alert)
+        run: |
+          python3 staleproof.py check \
+            --pipeline nightly-build \
+            --pipeline data-sync \
+            --max-age-minutes 1440 \
+            --file heartbeats.log
+
+# --- producer side: add to the END of each pipeline workflow -------------
+#
+#   - name: Record staleproof heartbeat
+#     run: |
+#       python3 staleproof.py mark --pipeline nightly-build --file heartbeats.log
+#       git add heartbeats.log
+#       git commit -m "heartbeat nightly-build" || true
+#       git push origin HEAD:heartbeats
+#
+# (Only runs on success by default; add `if: success()` to be explicit.)
