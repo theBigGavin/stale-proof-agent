@@ -1,0 +1,28 @@
+# Example crontab integration for staleproof.
+#
+# Producer side: at the END of each successful pipeline, record a heartbeat.
+# Checker side: on a fixed schedule, assert freshness of every pipeline.
+# Cron failure (exit 1 from `check`) is the alarm: route it to whatever
+# alerting you already have (mailx, curl to a webhook, etc.).
+#
+# EDIT: paths, pipeline names, threshold, alert command.
+
+SHELL=/bin/sh
+PATH=/usr/local/bin:/usr/bin:/bin
+
+# --- producer heartbeats (run as the last step of each pipeline) ---------
+# nightly build at 02:00; mark fires only if the build succeeded (&&)
+0 2 * * * cd /srv/jobs && ./nightly_build.sh && python3 /opt/stale-proof-agent/staleproof.py mark --pipeline nightly-build --file /srv/stale-checks/heartbeats.log
+
+# hourly data sync; same pattern
+20 * * * * cd /srv/jobs && ./data_sync.sh && python3 /opt/stale-proof-agent/staleproof.py mark --pipeline data-sync --file /srv/stale-checks/heartbeats.log
+
+# --- checker: every hour at :40, 24h freshness threshold ------------------
+# `check` exits 1 naming every stale pipeline -> the || branch alerts.
+# A pipeline that never marks at all is caught too (never-reported = stale).
+40 * * * * python3 /opt/stale-proof-agent/staleproof.py check --pipeline nightly-build --pipeline data-sync --max-age-minutes 1440 --file /srv/stale-checks/heartbeats.log || /srv/stale-checks/alert.sh
+
+# --- alert.sh stub ---------------------------------------------------------
+# #!/bin/sh
+# # stdin/args receive nothing special; keep it dumb and loud.
+# mailx -s "staleproof: pipeline(s) stale on $(hostname)" you@example.com
